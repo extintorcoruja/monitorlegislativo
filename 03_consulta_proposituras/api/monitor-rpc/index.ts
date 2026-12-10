@@ -910,6 +910,37 @@ async function verifySenado(verificationId) {
   return result;
 }
 
+async function fetchAlespJson(url, label, allowEmpty) {
+  let lastError = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: { accept: "application/json", "user-agent": "MonitorLegislativo/1.0" },
+        cache: "no-store"
+      });
+      if (!response.ok) {
+        lastError = "HTTP " + response.status;
+        if (![408, 429, 500, 502, 503, 504].includes(response.status)) break;
+      } else {
+        const payload = await response.json();
+        if (!Array.isArray(payload)) {
+          throw new Error(label + ": JSON em formato inesperado; era esperada uma lista.");
+        }
+        if (!payload.length && !allowEmpty) {
+          throw new Error(label + ": JSON vazio; verificação não validada.");
+        }
+        return payload;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    if (attempt < 2) await new Promise(function(resolve) {
+      setTimeout(resolve, 700 * (attempt + 1));
+    });
+  }
+  throw new Error(label + ": falha após 3 tentativas (" + lastError + ").");
+}
+
 async function verifyAlesp(verificationId) {
   const props = (await allRows("propositions")).filter(function(p) {
     return p.source_code === "alesp" &&
@@ -927,85 +958,132 @@ async function verifyAlesp(verificationId) {
   };
 
   const byId = new Map();
-
   props.forEach(function(p) {
-    if (clean(p.official_id)) {
-      byId.set(String(p.official_id), p);
-    }
+    if (clean(p.official_id)) byId.set(String(p.official_id), p);
   });
 
   try {
-    const r = await fetch(
-      "https://www.al.sp.gov.br/repositorioDados/processo_legislativo/documento_andamento_atual.xml"
-    );
+    const [movements, regimes] = await Promise.all([
+      fetchAlespJson(
+        "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/tramitacao-atual.json",
+        "ALESP tramitação atual",
+        false
+      ),
+      fetchAlespJson(
+        "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/regimes-tramitacao-proposituras.json",
+        "ALESP regimes de tramitação",
+        true
+      )
+    ]);
 
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    const validMovements = movements.filter(function(item) {
+      return item && typeof item === "object" &&
+        item.idProcesso !== undefined && item.idProcesso !== null &&
+        item.data && typeof item.descricao === "string";
+    });
+    if (!validMovements.length) {
+      throw new Error("O JSON de tramitação não contém registros com idProcesso, data e descricao.");
+    }
 
-    const xml = await r.text();
-    const latest = new Map();
-    const re = new RegExp(
-      "<DocumentoAndamento>([\\s\\S]*?)</DocumentoAndamento>",
-      "gi"
-    );
+    const latestMovement = new Map();
+    for (const item of validMovements) {
+      const id = String(item.idProcesso);
+      if (!byId.has(id)) continue;
 
-    let match;
+      const data = clean(item.data);
+      const order = Number(item.nrOrdem || 0);
+      const description = clean(item.descricao);
+      if (!description) continue;
 
-    while ((match = re.exec(xml)) !== null) {
-      const block = match[1];
-      const id = xmlTag(block, ["IdDocumento"]);
+      const previous = latestMovement.get(id);
+      const currentDate = Date.parse(data) || 0;
+      const previousDate = previous ? (Date.parse(previous.data) || 0) : 0;
+      if (!previous || order > previous.order ||
+          (order === previous.order && currentDate >= previousDate)) {
+        latestMovement.set(id, { data: data, order: order, description: description });
+      }
+    }
 
-      if (!id || !byId.has(id)) continue;
+    const regimesById = new Map();
+    for (const item of regimes) {
+      if (!item || typeof item !== "object" ||
+          item.idProcesso === undefined || item.idProcesso === null) continue;
+      const id = String(item.idProcesso);
+      if (!byId.has(id)) continue;
+      if (!regimesById.has(id)) regimesById.set(id, []);
+      regimesById.get(id).push(item);
+    }
 
-      const data = xmlTag(block, ["Data"]);
-      const order = Number(xmlTag(block, ["NrOrdem"]) || 0);
-      const description = xmlTag(block, ["Descricao"]);
-      const stage = xmlTag(block, ["NmEtapa"]);
-      const commission = xmlTag(block, ["SiglaComissao"]);
-
-      const current = {
-        data,
-        order,
-        tramitacao: clean(stage || description),
-        orgao: clean(commission),
-        detalhe: clean(description)
-      };
-
-      const previous = latest.get(id);
-
-      if (!previous || order >= previous.order) {
-        latest.set(id, current);
+    const nowMs = Date.now();
+    const activeRegimeById = new Map();
+    for (const [id, items] of regimesById.entries()) {
+      const sorted = items.slice().sort(function(a, b) {
+        return (Date.parse(clean(b.dataInicio)) || 0) -
+          (Date.parse(clean(a.dataInicio)) || 0);
+      });
+      const active = sorted.find(function(item) {
+        const start = Date.parse(clean(item.dataInicio)) || 0;
+        const endText = clean(item.dataFim);
+        const end = Date.parse(endText) || 0;
+        const openEnded = !endText || /^0001-01-01/.test(endText) || end === 0;
+        return start <= nowMs && (openEnded || end >= nowMs);
+      });
+      // Não reutiliza um regime encerrado como se ainda estivesse vigente.
+      if (active) {
+        activeRegimeById.set(id, active);
       }
     }
 
     for (const p of props) {
       try {
-        if (!clean(p.official_id)) throw new Error("Sem ID oficial ALESP");
+        const id = clean(p.official_id);
+        if (!id) throw new Error("Sem ID oficial ALESP");
 
-        const current = latest.get(String(p.official_id));
+        const movement = latestMovement.get(id);
+        const regime = activeRegimeById.get(id);
+        const regimeName = regime ? clean(regime.nomeRegime) : "";
+        const detailParts = [];
+        if (movement) detailParts.push(movement.description);
+        if (regimeName) detailParts.push("Regime de tramitação: " + regimeName);
 
-        if (current) {
+        if (movement || regimeName) {
           await applyCurrent(verificationId, p, {
             situacao: "",
-            tramitacao: current.tramitacao,
-            data: current.data,
-            orgao: current.orgao,
-            detalhe: current.detalhe
+            tramitacao: movement ? movement.description : "",
+            data: movement ? movement.data : "",
+            orgao: "",
+            detalhe: detailParts.join(" — ")
           }, result);
         }
 
+        // O arquivo tramitacao-atual cobre somente os últimos 12 meses.
+        // Ausência de movimento nesse recorte não apaga o último andamento salvo.
         await updateRow("propositions", p.id, {
           last_checked_at: now(),
           last_error: null
         });
-
         result.verificado++;
       } catch (error) {
         result.erros++;
-        result.detalhes.push(
-          labelProp(p) + ": " + (error instanceof Error ? error.message : String(error))
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        result.detalhes.push(labelProp(p) + ": " + message);
+        await updateRow("propositions", p.id, {
+          last_checked_at: now(),
+          last_error: message
+        });
       }
     }
+
+    result.diagnostico = {
+      fonteMovimentacoes: "tramitacao-atual.json",
+      fonteRegimes: "regimes-tramitacao-proposituras.json",
+      movimentacoesLidas: movements.length,
+      movimentacoesValidas: validMovements.length,
+      regimesLidos: regimes.length,
+      proposicoesComMovimentoRecente: latestMovement.size,
+      proposicoesComRegime: activeRegimeById.size,
+      coberturaMovimentacoes: "últimos 12 meses"
+    };
   } catch (error) {
     result.erros = props.length;
     result.detalhes.push(
@@ -1013,12 +1091,8 @@ async function verifyAlesp(verificationId) {
     );
   }
 
-  result.regimeAviso =
-    "Regimes de tramitação da ALESP serão tratados no job específico da nova plataforma.";
-
   return result;
 }
-
 
 function asArray(value) {
   if (value == null) return [];

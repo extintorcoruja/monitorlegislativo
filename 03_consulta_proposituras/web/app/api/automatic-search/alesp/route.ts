@@ -1,120 +1,228 @@
-import { unzipSync } from "fflate";
-
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const ZIP_URL = "https://www.al.sp.gov.br/repositorioDados/processo_legislativo/proposituras.zip";
+const PROPOSITURAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json";
+const NATUREZAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/naturezas-documento.json";
+const AUTORES_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/autores.json";
 
-function clean(value: unknown): string { return String(value == null ? "" : value).replace(/\s+/g, " ").trim(); }
-function norm(value: unknown): string { return clean(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
-
-function xmlTag(xml: string, names: string[]): string {
-  for (const name of names) {
-    const m = xml.match(new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+">","i"));
-    if (m) return clean(m[1]).replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'");
+function clean(value: unknown): string {
+  return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+function norm(value: unknown): string {
+  return clean(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function dateToIso(value: unknown): string {
+  const v = clean(value);
+  const m = v.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return m[1] + "-" + m[2] + "-" + m[3];
+  const br = v.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  return br ? br[3] + "-" + br[2] + "-" + br[1] : "";
+}
+function addDays(iso: string, days: number): string {
+  const d = new Date(iso + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+async function fetchJson(url: string, label: string): Promise<any[]> {
+  let lastError = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: { accept: "application/json", "user-agent": "MonitorLegislativo/1.0" },
+        cache: "no-store"
+      });
+      if (!response.ok) {
+        lastError = "HTTP " + response.status;
+        if (![408, 429, 500, 502, 503, 504].includes(response.status)) break;
+      } else {
+        const payload = await response.json();
+        if (!Array.isArray(payload)) throw new Error(label + ": formato JSON inesperado; era esperada uma lista.");
+        if (!payload.length) throw new Error(label + ": arquivo JSON vazio; consulta não validada.");
+        return payload;
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
+    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
   }
-  return "";
+  throw new Error(label + ": falha após 3 tentativas (" + lastError + ").");
 }
-
-function dateToIso(value: string): string {
-  const v=clean(value);
-  let m=v.match(/(\d{4})[-/](\d{2})[-/](\d{2})/); if(m) return m[1]+"-"+m[2]+"-"+m[3];
-  m=v.match(/(\d{2})[-/](\d{2})[-/](\d{4})/); if(m) return m[3]+"-"+m[2]+"-"+m[1];
-  return "";
-}
-
-function parseBlock(block:string, keywords:any[], startDate:string) {
-  const id=xmlTag(block,["IdDocumento","IdPropositura","Codigo","idDocumento","idPropositura"]); if(!id) return null;
-  const entered=dateToIso(xmlTag(block,["DtEntradaSistema","DataEntrada","DtEntrada"]));
-  const year=clean(xmlTag(block,["AnoLegislativo","Ano","AnoPropositura","ano"]));
-  if(entered && entered<startDate) return null;
-  if(!entered && /^\d{4}$/.test(year) && year<startDate.slice(0,4)) return null;
-  const text=norm(block), matched:string[]=[]; let score=0;
-  for(const k of keywords){ const term=norm(k.termo); if(term && text.includes(term)){matched.push(k.termo);score+=Number(k.peso||5);} }
-  if(!matched.length) return null;
-  const type=xmlTag(block,["SiglaNatureza","Natureza","Tipo","SiglaTipo","DescricaoNatureza","DescricaoTipo"]);
-  const numberText=xmlTag(block,["NroLegislativo","Numero","NumeroPropositura","numero"]);
-  const ementa=xmlTag(block,["Ementa","DescricaoEmenta","Descricao","ementa"]);
-  const author=xmlTag(block,["Autor","NomeAutor","autor"]);
-  const title=ementa||xmlTag(block,["Titulo","DescricaoPropositura"]);
-  return {
-    verification_id:null, source_code:"alesp", source_label:"ALESP", official_id:String(id),
-    type:clean(type), number_text:clean(numberText), year_text:clean(year), title:clean(title),
-    ementa:clean(ementa), author_text:clean(author),
-    official_url:"https://www.al.sp.gov.br/propositura/?id="+encodeURIComponent(id),
-    matched_terms:matched, score,
-    raw:{IdDocumento:id,Tipo:type,NroLegislativo:numberText,AnoLegislativo:year,Ementa:ementa,Autor:author,DtEntradaSistema:entered}
-  };
-}
-
-async function rpc(fn:string,args:unknown[]){
-  const base=process.env.NEXT_PUBLIC_SUPABASE_URL;
-  if(!base) throw new Error("Supabase não configurado.");
-  const r=await fetch(process.env.SUPABASE_FUNCTION_URL || base.replace(/\/$/,"")+"/functions/v1/monitor-rpc",{
-    method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",body:JSON.stringify({fn,args})
+async function rpc(fn: string, args: unknown[]) {
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!base) throw new Error("Supabase não configurado.");
+  const r = await fetch(process.env.SUPABASE_FUNCTION_URL || base.replace(/\/$/, "") + "/functions/v1/monitor-rpc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ fn, args })
   });
-  const p=await r.json().catch(()=>null);
-  if(!r.ok||!p?.ok) throw new Error(String(p?.message||"Erro ao consultar o backend."));
+  const p = await r.json().catch(() => null);
+  if (!r.ok || !p?.ok) throw new Error(String(p?.message || "Erro ao consultar o backend."));
   return p.data;
 }
 
-export async function POST(request:Request){
-  try{
-    const body=await request.json();
-    const token=clean(body?.token), verificationId=clean(body?.verificationId), responsible=clean(body?.responsible);
-    if(!token||!verificationId) return Response.json({ok:false,message:"Sessão ou verificação não informada."},{status:400});
-    const keywords=await rpc("getPalavras",[token]);
-    if(!Array.isArray(keywords)||!keywords.length) throw new Error("Nenhum termo de apoio ativo.");
-    const startDate=String(await rpc("getInicioPesquisaAutomatica",[token,"ALESP"]));
-    const response=await fetch(ZIP_URL,{headers:{accept:"application/zip, application/octet-stream","user-agent":"MonitorLegislativo/1.0"},cache:"no-store"});
-    if(!response.ok) throw new Error("ALESP: HTTP "+response.status+" ao baixar proposituras.zip");
-    const files=unzipSync(new Uint8Array(await response.arrayBuffer()));
-    const fileNames=Object.keys(files);
-    let fileName=fileNames.find(name=>(/(^|[\\/])proposituras?\.xml$/i).test(name.trim()));
-    if(!fileName) fileName=fileNames.find(name=>/\.xml$/i.test(name)&&/propositur/i.test(name));
-    if(!fileName) throw new Error("ALESP: XML de proposituras não identificado no ZIP. Arquivos encontrados: "+fileNames.slice(0,20).join(", "));
-    const xml=new TextDecoder("utf-8").decode(files[fileName]);
-    const rows=new Map<string,any>();
-    const diagnostics={
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const token = clean(body?.token);
+    const verificationId = clean(body?.verificationId);
+    const responsible = clean(body?.responsible);
+    if (!token || !verificationId) {
+      return Response.json({ ok: false, message: "Sessão ou verificação não informada." }, { status: 400 });
+    }
+
+    const keywords = await rpc("getPalavras", [token]);
+    if (!Array.isArray(keywords) || !keywords.length) throw new Error("Nenhum termo de apoio ativo.");
+    const startDate = String(await rpc("getInicioPesquisaAutomatica", [token, "ALESP"]));
+
+    const [proposituras, naturezas, autores] = await Promise.all([
+      fetchJson(PROPOSITURAS_URL, "ALESP proposituras.json"),
+      fetchJson(NATUREZAS_URL, "ALESP naturezas-documento.json"),
+      fetchJson(AUTORES_URL, "ALESP autores.json")
+    ]);
+
+    // Valida o contrato mínimo dos três conjuntos para evitar uma busca
+    // aparentemente bem-sucedida com arquivos incompatíveis ou sem dados úteis.
+    const validProposituras = proposituras.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idDocumento)
+    );
+    const validNaturezas = naturezas.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idNatureza) &&
+      (clean(item.sgNatureza) || clean(item.nmNatureza))
+    );
+    const validAutores = autores.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idProcesso) && clean(item.nomeAutor)
+    );
+    if (!validProposituras.length) {
+      throw new Error("ALESP: proposituras.json não contém registros com idDocumento.");
+    }
+    if (!validNaturezas.length) {
+      throw new Error("ALESP: naturezas-documento.json não contém registros com idNatureza e sigla/nome.");
+    }
+    if (!validAutores.length) {
+      throw new Error("ALESP: autores.json não contém registros com idProcesso e nomeAutor.");
+    }
+
+    // A versão JSON não disponibiliza dtEntradaSistema. dtPublicacao é apenas
+    // uma aproximação e pode anteceder a entrada no sistema; usamos sobreposição
+    // ampliada e mantemos a deduplicação no backend. A limitação fica no diagnóstico.
+    const publicationOverlapDays = 365;
+    const effectiveStart = addDays(startDate, -publicationOverlapDays);
+    const natureById = new Map<string, { sigla: string; nome: string }>();
+    for (const item of validNaturezas) {
+      if (!item || typeof item !== "object") continue;
+      const id = clean(item.idNatureza);
+      const sigla = clean(item.sgNatureza);
+      const nome = clean(item.nmNatureza);
+      if (id && (sigla || nome)) natureById.set(id, { sigla, nome });
+    }
+
+    const authorsByProcess = new Map<string, string[]>();
+    for (const author of validAutores) {
+      if (!author || typeof author !== "object") continue;
+      const processId = clean(author.idProcesso);
+      const authorName = clean(author.nomeAutor);
+      if (!processId || !authorName) continue;
+      const names = authorsByProcess.get(processId) || [];
+      if (!names.includes(authorName)) names.push(authorName);
+      authorsByProcess.set(processId, names);
+    }
+
+    const rows = new Map<string, any>();
+    const diagnostics = {
+      source: "ALESP Dados Abertos JSON",
+      propositurasUrl: PROPOSITURAS_URL,
+      naturezasUrl: NATUREZAS_URL,
+      autoresUrl: AUTORES_URL,
       startDate,
-      endDate:new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo"}).format(new Date()),
-      zipFile:fileName,
-      xmlBytes:xml.length,
-      propositurasLidas:0,
-      registrosNoPeriodo:0,
-      correspondencias:0
+      effectiveStart,
+      endDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
+      propositurasLidas: proposituras.length,
+      propositurasValidas: validProposituras.length,
+      naturezasLidas: naturezas.length,
+      naturezasValidas: validNaturezas.length,
+      autoresLidos: autores.length,
+      autoresValidos: validAutores.length,
+      propositurasComAutor: authorsByProcess.size,
+      registrosNoPeriodo: 0,
+      correspondencias: 0,
+      dateField: "dtPublicacao",
+      dateLimitation: "dtEntradaSistema não existe no JSON; janela de publicação ampliada com sobreposição de 365 dias.",
+      publicationOverlapDays
     };
-    const re=/<propositura(?:\s[^>]*)?>([\s\S]*?)<\/propositura>/gi;
-    let match:RegExpExecArray|null;
-    while((match=re.exec(xml))!==null){
-      diagnostics.propositurasLidas++;
-      const item=parseBlock(match[1],keywords,startDate);
-      if(!item) {
-        const entered=dateToIso(xmlTag(match[1],["DtEntradaSistema","DataEntrada","DtEntrada"]));
-        const year=clean(xmlTag(match[1],["AnoLegislativo","Ano","AnoPropositura","ano"]));
-        if((entered && entered>=startDate)||(!entered&&/^\\d{4}$/.test(year)&&year>=startDate.slice(0,4))) {
-          diagnostics.registrosNoPeriodo++;
-        }
-        continue;
-      }
+
+    for (const p of validProposituras) {
+      if (!p || typeof p !== "object") continue;
+      const id = clean(p.idDocumento);
+      if (!id) continue;
+      const publicationDate = dateToIso(p.dtPublicacao);
+      if (publicationDate && publicationDate < effectiveStart) continue;
+      if (!publicationDate && clean(p.anoLegislativo) && /^\d{4}$/.test(clean(p.anoLegislativo)) &&
+          Number(p.anoLegislativo) < Number(startDate.slice(0, 4)) - 1) continue;
       diagnostics.registrosNoPeriodo++;
-      const existing=rows.get(item.official_id);
-      if(existing){item.matched_terms=Array.from(new Set(existing.matched_terms.concat(item.matched_terms)));item.score=Math.max(existing.score,item.score);}
-      rows.set(item.official_id,item);
+
+      const natureId = clean(p.idNatureza);
+      const nature = natureById.get(natureId);
+      const type = nature?.sigla || nature?.nome || (natureId ? "Natureza " + natureId : "");
+      const natureText = nature ? [nature.sigla, nature.nome].filter(Boolean).join(" ") : type;
+      const authorText = (authorsByProcess.get(id) || []).join("; ");
+      const searchable = norm([p.ementa, p.nroLegislativo, p.anoLegislativo, natureText, authorText].join(" "));
+      const matched: string[] = [];
+      let score = 0;
+      for (const keyword of keywords) {
+        const term = norm(keyword.termo);
+        if (term && searchable.includes(term)) {
+          matched.push(keyword.termo);
+          score += Number(keyword.peso || 5);
+        }
+      }
+      if (!matched.length) continue;
+
+      const ementa = clean(p.ementa);
+      const item = {
+        verification_id: verificationId,
+        source_code: "alesp",
+        source_label: "ALESP",
+        official_id: id,
+        type,
+        number_text: clean(p.nroLegislativo),
+        year_text: clean(p.anoLegislativo),
+        title: ementa,
+        ementa,
+        author_text: authorText,
+        official_url: "https://www.al.sp.gov.br/propositura/?id=" + encodeURIComponent(id),
+        matched_terms: matched,
+        score,
+        raw: p
+      };
+
+      const existing = rows.get(id);
+      if (existing) {
+        item.matched_terms = Array.from(new Set(existing.matched_terms.concat(matched)));
+        item.score = Math.max(existing.score, score);
+      }
+      rows.set(id, item);
     }
-    diagnostics.correspondencias=rows.size;
-    if(diagnostics.propositurasLidas===0){
-      throw new Error("ALESP: o XML foi localizado, mas nenhuma propositura foi lida. Consulta não validada.");
+
+    diagnostics.correspondencias = rows.size;
+    if (!diagnostics.propositurasLidas) {
+      throw new Error("ALESP: o JSON foi recebido, mas não contém registros. Consulta não validada.");
     }
-    const providerResponse={
-      results:Array.from(rows.values()).map(item=>({...item,verification_id:verificationId})),
-      errors:[],
+
+    const providerResponse = {
+      results: Array.from(rows.values()),
+      errors: [],
       startDate,
-      endDate:diagnostics.endDate,
-      diagnostico:diagnostics
+      endDate: diagnostics.endDate,
+      diagnostico: diagnostics
     };
-    return Response.json(await rpc("salvarResultadosPesquisaAutomatica",[token,verificationId,"ALESP",responsible,providerResponse]));
-  }catch(error){
-    return Response.json({ok:false,message:error instanceof Error?error.message:String(error)},{status:400});
+    return Response.json(await rpc("salvarResultadosPesquisaAutomatica", [
+      token, verificationId, "ALESP", responsible, providerResponse
+    ]));
+  } catch (error) {
+    return Response.json({
+      ok: false,
+      message: error instanceof Error ? error.message : String(error)
+    }, { status: 502 });
   }
 }
