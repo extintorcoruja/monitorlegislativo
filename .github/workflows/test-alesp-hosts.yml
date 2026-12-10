@@ -1,0 +1,34 @@
+name: Testar enderecos oficiais ALESP
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/test-alesp-hosts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Testar conectividade dos portais oficiais
+        shell: bash
+        run: |
+          set +e
+          urls=(
+            "https://ckan.al.sp.gov.br/api/3/action/status_show"
+            "https://dadosabertos.al.sp.gov.br/api/3/action/status_show"
+            "https://www.al.sp.gov.br/dados-abertos/"
+            "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json"
+          )
+          for url in "${urls[@]}"; do
+            echo "TESTE: $url"
+            curl -L -sS -o /tmp/probe -w "HTTP=%{http_code} CONNECT=%{time_connect}s TOTAL=%{time_total}s SIZE=%{size_download}\n" --connect-timeout 10 --max-time 25 "$url"
+            rc=$?
+            echo "EXIT=$rc"
+            if [ -s /tmp/probe ]; then head -c 250 /tmp/probe; echo; fi
+          done
