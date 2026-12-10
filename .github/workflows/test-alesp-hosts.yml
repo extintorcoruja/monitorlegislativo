@@ -25,8 +25,8 @@ jobs:
           issuer=$(openssl x509 -in /tmp/ye1.pem -noout -issuer)
           echo "$subject"
           echo "$issuer"
-          echo "$subject" | grep -q "CN = YE1"
-          echo "$issuer" | grep -q "Root YE"
+          echo "$subject" | grep -q "CN=YE1"
+          echo "$issuer" | grep -q "CN=Root YE"
           echo "Certificado intermediario obtido do site oficial Let's Encrypt."
           curl --fail --location --silent --show-error \
             --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
