@@ -927,83 +927,123 @@ async function verifyAlesp(verificationId) {
   };
 
   const byId = new Map();
-
   props.forEach(function(p) {
-    if (clean(p.official_id)) {
-      byId.set(String(p.official_id), p);
-    }
+    if (clean(p.official_id)) byId.set(String(p.official_id), p);
   });
 
   try {
-    const r = await fetch(
-      "https://www.al.sp.gov.br/repositorioDados/processo_legislativo/documento_andamento_atual.xml"
-    );
+    // Fonte oficial atual: arquivo JSON de tramitações dos últimos 12 meses.
+    // O endpoint XML antigo documento_andamento_atual.xml foi substituído
+    // pela distribuição de Dados Abertos gerada pela nova plataforma.
+    const url = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/tramitacao-atual.json";
+    let response = null;
+    let lastError = "";
 
-    if (!r.ok) throw new Error("HTTP " + r.status);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const candidate = await fetch(url, {
+          headers: {
+            accept: "application/json",
+            "user-agent": "MonitorLegislativo/1.0"
+          },
+          cache: "no-store"
+        });
+        if (candidate.ok) {
+          response = candidate;
+          break;
+        }
+        lastError = "HTTP " + candidate.status;
+        if (![408, 429, 500, 502, 503, 504].includes(candidate.status)) break;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
 
-    const xml = await r.text();
+      if (attempt < 2) await new Promise(function(resolve) {
+        setTimeout(resolve, 700 * (attempt + 1));
+      });
+    }
+
+    if (!response) {
+      throw new Error("Não foi possível consultar o JSON oficial após 3 tentativas (" + lastError + ").");
+    }
+
+    const payload = await response.json();
+    if (!Array.isArray(payload)) {
+      throw new Error("A fonte JSON respondeu em formato inesperado: era esperada uma lista de tramitações.");
+    }
+    if (!payload.length) {
+      throw new Error("A fonte JSON retornou uma lista vazia. Verificação não validada para evitar falso sucesso.");
+    }
+
+    const validRecords = payload.filter(function(item) {
+      return item && typeof item === "object" &&
+        item.idProcesso !== undefined && item.idProcesso !== null &&
+        item.data && item.descricao !== undefined;
+    });
+    if (!validRecords.length) {
+      throw new Error("O JSON foi recebido, mas nenhum registro contém idProcesso, data e descricao.");
+    }
+
     const latest = new Map();
-    const re = new RegExp(
-      "<DocumentoAndamento>([\\s\\S]*?)</DocumentoAndamento>",
-      "gi"
-    );
+    for (const item of validRecords) {
+      const id = String(item.idProcesso);
+      if (!byId.has(id)) continue;
 
-    let match;
-
-    while ((match = re.exec(xml)) !== null) {
-      const block = match[1];
-      const id = xmlTag(block, ["IdDocumento"]);
-
-      if (!id || !byId.has(id)) continue;
-
-      const data = xmlTag(block, ["Data"]);
-      const order = Number(xmlTag(block, ["NrOrdem"]) || 0);
-      const description = xmlTag(block, ["Descricao"]);
-      const stage = xmlTag(block, ["NmEtapa"]);
-      const commission = xmlTag(block, ["SiglaComissao"]);
+      const data = clean(item.data);
+      const order = Number(item.nrOrdem || 0);
+      const description = clean(item.descricao);
+      if (!description) continue;
 
       const current = {
         data,
         order,
-        tramitacao: clean(stage || description),
-        orgao: clean(commission),
-        detalhe: clean(description)
+        tramitacao: description,
+        orgao: "",
+        detalhe: description
       };
-
       const previous = latest.get(id);
+      const currentDate = Date.parse(data) || 0;
+      const previousDate = previous ? (Date.parse(previous.data) || 0) : 0;
 
-      if (!previous || order >= previous.order) {
+      if (!previous || order > previous.order ||
+          (order === previous.order && currentDate >= previousDate)) {
         latest.set(id, current);
       }
     }
 
     for (const p of props) {
       try {
-        if (!clean(p.official_id)) throw new Error("Sem ID oficial ALESP");
+        const id = clean(p.official_id);
+        if (!id) throw new Error("Sem ID oficial ALESP");
 
-        const current = latest.get(String(p.official_id));
-
+        const current = latest.get(id);
         if (current) {
           await applyCurrent(verificationId, p, {
             situacao: "",
             tramitacao: current.tramitacao,
             data: current.data,
-            orgao: current.orgao,
+            orgao: "",
             detalhe: current.detalhe
           }, result);
+        } else {
+          // O arquivo cobre somente os últimos 12 meses. A ausência de um
+          // registro significa que não há andamento recente publicado nele;
+          // preservamos a última informação já salva no Monitor.
+          await updateRow("propositions", p.id, {
+            last_checked_at: now(),
+            last_error: null
+          });
         }
-
-        await updateRow("propositions", p.id, {
-          last_checked_at: now(),
-          last_error: null
-        });
 
         result.verificado++;
       } catch (error) {
         result.erros++;
-        result.detalhes.push(
-          labelProp(p) + ": " + (error instanceof Error ? error.message : String(error))
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        result.detalhes.push(labelProp(p) + ": " + message);
+        await updateRow("propositions", p.id, {
+          last_checked_at: now(),
+          last_error: message
+        });
       }
     }
   } catch (error) {
@@ -1018,7 +1058,6 @@ async function verifyAlesp(verificationId) {
 
   return result;
 }
-
 
 function asArray(value) {
   if (value == null) return [];
