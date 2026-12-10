@@ -15,20 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Testar conectividade dos portais oficiais
+      - name: Testar conexoes e certificados dos portais
         shell: bash
         run: |
           set +e
           urls=(
             "https://ckan.al.sp.gov.br/api/3/action/status_show"
             "https://dadosabertos.al.sp.gov.br/api/3/action/status_show"
-            "https://www.al.sp.gov.br/dados-abertos/"
+            "https://www.dadosabertos.al.sp.gov.br/"
+            "http://ckan.al.sp.gov.br/api/3/action/status_show"
+            "http://dadosabertos.al.sp.gov.br/api/3/action/status_show"
             "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json"
           )
           for url in "${urls[@]}"; do
             echo "TESTE: $url"
-            curl -L -sS -o /tmp/probe -w "HTTP=%{http_code} CONNECT=%{time_connect}s TOTAL=%{time_total}s SIZE=%{size_download}\n" --connect-timeout 10 --max-time 25 "$url"
-            rc=$?
-            echo "EXIT=$rc"
-            if [ -s /tmp/probe ]; then head -c 250 /tmp/probe; echo; fi
+            curl -L -sS -o /tmp/probe -w "HTTP=%{http_code} TOTAL=%{time_total}s SIZE=%{size_download}\n" --connect-timeout 10 --max-time 20 "$url"
+            echo "EXIT=$?"
+            if [ -s /tmp/probe ]; then head -c 150 /tmp/probe; echo; fi
           done
+          echo "CERTIFICADO CKAN:"
+          timeout 10 openssl s_client -connect ckan.al.sp.gov.br:443 -servername ckan.al.sp.gov.br -showcerts </dev/null 2>&1 | grep -E 'subject=|issuer=|Verify return code|BEGIN CERTIFICATE|END CERTIFICATE' | head -30
