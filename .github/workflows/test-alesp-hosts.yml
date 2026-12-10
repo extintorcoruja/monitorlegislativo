@@ -3,8 +3,6 @@ name: Testar catalogo CKAN ALESP
 on:
   push:
     branches: [main]
-    paths:
-      - ".github/workflows/test-alesp-hosts.yml"
   workflow_dispatch:
 
 permissions:
