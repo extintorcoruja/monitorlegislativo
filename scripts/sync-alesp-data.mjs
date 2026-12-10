@@ -65,6 +65,9 @@ const metadata = {
 for (const [key, config] of Object.entries(DATASETS)) {
   const url = BASE + config.file;
   const { text, data } = await fetchWithRetry(url);
+  if (Buffer.byteLength(text) > 100 * 1024 * 1024) {
+    throw new Error(config.file + ": arquivo excede o limite de 100 MB configurado no armazenamento.");
+  }
   const sample = data.find(item => item && typeof item === "object");
   if (!sample) throw new Error(config.file + ": nenhum registro válido.");
   for (const field of config.required) {
