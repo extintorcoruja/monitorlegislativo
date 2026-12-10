@@ -1,71 +1,94 @@
-const SOURCES: Record<string, string> = {
-  "tramitacao-atual": "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/tramitacao-atual.json",
-  "regimes-tramitacao-proposituras": "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/regimes-tramitacao-proposituras.json",
-  "proposituras": "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json",
-  "naturezas-documento": "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/naturezas-documento.json",
-  "autores": "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/autores.json",
+import { createHash } from "node:crypto";
+
+export const runtime = "nodejs";
+export const maxDuration = 30;
+
+const DATASETS: Record<string, string> = {
+  "tramitacao-atual": "tramitacao",
+  "regimes-tramitacao-proposituras": "regimes",
+  "proposituras": "proposituras",
+  "naturezas-documento": "naturezas",
+  "autores": "autores",
 };
 
-export const maxDuration = 60;
+const MAX_CACHE_AGE_MS = 48 * 60 * 60 * 1000;
+
+function storageUrl(path: string) {
+  const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!base || !key) throw new Error("Armazenamento seguro da ALESP não configurado.");
+  return {
+    url: base.replace(/\/$/, "") + "/storage/v1/object/alesp-cache/" + path,
+    key,
+  };
+}
+
+async function readStoredObject(path: string): Promise<string> {
+  const { url, key } = storageUrl(path);
+  const response = await fetch(url, {
+    headers: { apikey: key, authorization: "Bearer " + key },
+    cache: "no-store",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) {
+    throw new Error("Não foi possível ler a cópia validada da ALESP (HTTP " + response.status + ").");
+  }
+  return response.text();
+}
 
 export async function GET(
   _request: Request,
-  context: { params: Promise<{ dataset: string }> }
+  context: { params: Promise<{ dataset: string }> },
 ) {
   const { dataset } = await context.params;
-  const source = SOURCES[dataset];
-  if (!source) {
+  const key = DATASETS[dataset];
+  if (!key) {
     return Response.json({ error: "Conjunto de dados não permitido." }, { status: 404 });
   }
 
   try {
-    const upstream = await fetch(source, {
-      headers: {
-        accept: "application/json",
-        "user-agent": "MonitorLegislativo/1.0",
-      },
-      next: { revalidate: 3600 },
-    });
-
-    if (!upstream.ok) {
+    const statusText = await readStoredObject("latest.json");
+    const status = JSON.parse(statusText);
+    const updatedAt = Date.parse(String(status?.updatedAt || ""));
+    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > MAX_CACHE_AGE_MS) {
       return Response.json(
-        { error: "A fonte oficial da ALESP respondeu HTTP " + upstream.status + "." },
-        { status: 502, headers: { "Cache-Control": "no-store" } }
+        { error: "A cópia validada dos dados da ALESP está desatualizada. Aguardando nova sincronização." },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
       );
     }
 
-    const body = await upstream.text();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(body);
-    } catch {
-      return Response.json(
-        { error: "A fonte oficial não retornou JSON válido." },
-        { status: 502, headers: { "Cache-Control": "no-store" } }
-      );
+    const item = status?.datasets?.[key];
+    if (!item || typeof item.path !== "string" || typeof item.sha256 !== "string") {
+      throw new Error("O conjunto solicitado não consta na última sincronização completa da ALESP.");
     }
-    if (!Array.isArray(parsed)) {
-      return Response.json(
-        { error: "A fonte oficial retornou um formato JSON inesperado." },
-        { status: 502, headers: { "Cache-Control": "no-store" } }
-      );
+
+    const body = await readStoredObject(item.path);
+    const actualHash = createHash("sha256").update(body).digest("hex");
+    if (actualHash !== item.sha256) {
+      throw new Error("A cópia armazenada da ALESP não passou na conferência de integridade.");
+    }
+
+    const parsed: unknown = JSON.parse(body);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error("A cópia armazenada da ALESP está vazia ou tem formato inválido.");
     }
 
     return new Response(body, {
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
-        "X-Data-Source": "ALESP",
+        "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+        "X-Data-Source": "ALESP-cache-validado",
         "X-Data-Dataset": dataset,
+        "X-Data-Updated-At": new Date(updatedAt).toISOString(),
+        "X-Data-Records": String(parsed.length),
       },
     });
   } catch (error) {
     return Response.json(
       {
-        error: "Não foi possível alcançar a fonte oficial da ALESP.",
-        detail: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.message : "Falha ao consultar a cópia validada da ALESP.",
       },
-      { status: 502, headers: { "Cache-Control": "no-store" } }
+      { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   }
 }
