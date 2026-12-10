@@ -3,6 +3,7 @@ export const maxDuration = 60;
 
 const PROPOSITURAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json";
 const NATUREZAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/naturezas-documento.json";
+const AUTORES_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/autores.json";
 
 function clean(value: unknown): string {
   return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
@@ -74,9 +75,10 @@ export async function POST(request: Request) {
     if (!Array.isArray(keywords) || !keywords.length) throw new Error("Nenhum termo de apoio ativo.");
     const startDate = String(await rpc("getInicioPesquisaAutomatica", [token, "ALESP"]));
 
-    const [proposituras, naturezas] = await Promise.all([
+    const [proposituras, naturezas, autores] = await Promise.all([
       fetchJson(PROPOSITURAS_URL, "ALESP proposituras.json"),
-      fetchJson(NATUREZAS_URL, "ALESP naturezas-documento.json")
+      fetchJson(NATUREZAS_URL, "ALESP naturezas-documento.json"),
+      fetchJson(AUTORES_URL, "ALESP autores.json")
     ]);
 
     // A versão JSON removeu dtEntradaSistema. Usamos dtPublicacao com janela
@@ -85,9 +87,20 @@ export async function POST(request: Request) {
     const natureById = new Map<string, string>();
     for (const item of naturezas) {
       if (!item || typeof item !== "object") continue;
-      const id = clean(item.idNatureza ?? item.id ?? item.codigo);
-      const label = clean(item.sigla ?? item.nome ?? item.descricao ?? item.natureza ?? item.tipo);
+      const id = clean(item.idNatureza);
+      const label = clean([item.sgNatureza, item.nmNatureza].filter(Boolean).join(" - "));
       if (id && label) natureById.set(id, label);
+    }
+
+    const authorsByProcess = new Map<string, string[]>();
+    for (const author of autores) {
+      if (!author || typeof author !== "object") continue;
+      const processId = clean(author.idProcesso);
+      const authorName = clean(author.nomeAutor);
+      if (!processId || !authorName) continue;
+      const names = authorsByProcess.get(processId) || [];
+      if (!names.includes(authorName)) names.push(authorName);
+      authorsByProcess.set(processId, names);
     }
 
     const rows = new Map<string, any>();
@@ -95,11 +108,14 @@ export async function POST(request: Request) {
       source: "ALESP Dados Abertos JSON",
       propositurasUrl: PROPOSITURAS_URL,
       naturezasUrl: NATUREZAS_URL,
+      autoresUrl: AUTORES_URL,
       startDate,
       effectiveStart,
       endDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
       propositurasLidas: proposituras.length,
       naturezasLidas: naturezas.length,
+      autoresLidos: autores.length,
+      propositurasComAutor: authorsByProcess.size,
       registrosNoPeriodo: 0,
       correspondencias: 0,
       dateField: "dtPublicacao"
@@ -115,7 +131,10 @@ export async function POST(request: Request) {
           Number(p.anoLegislativo) < Number(startDate.slice(0, 4)) - 1) continue;
       diagnostics.registrosNoPeriodo++;
 
-      const searchable = norm([p.ementa, p.nroLegislativo, p.anoLegislativo, p.idNatureza].join(" "));
+      const natureId = clean(p.idNatureza);
+      const type = natureById.get(natureId) || (natureId ? "Natureza " + natureId : "");
+      const authorText = (authorsByProcess.get(id) || []).join("; ");
+      const searchable = norm([p.ementa, p.nroLegislativo, p.anoLegislativo, type, authorText].join(" "));
       const matched: string[] = [];
       let score = 0;
       for (const keyword of keywords) {
@@ -127,8 +146,6 @@ export async function POST(request: Request) {
       }
       if (!matched.length) continue;
 
-      const natureId = clean(p.idNatureza);
-      const type = natureById.get(natureId) || (natureId ? "Natureza " + natureId : "");
       const ementa = clean(p.ementa);
       const item = {
         verification_id: verificationId,
@@ -140,7 +157,7 @@ export async function POST(request: Request) {
         year_text: clean(p.anoLegislativo),
         title: ementa,
         ementa,
-        author_text: "",
+        author_text: authorText,
         official_url: "https://www.al.sp.gov.br/propositura/?id=" + encodeURIComponent(id),
         matched_terms: matched,
         score,
