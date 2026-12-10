@@ -5,16 +5,16 @@ const PROPOSITURAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/ou
 const NATUREZAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/naturezas-documento.json";
 
 function clean(value: unknown): string {
-  return String(value == null ? "" : value).replace(/\\s+/g, " ").trim();
+  return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
 }
 function norm(value: unknown): string {
-  return clean(value).normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").toLowerCase();
+  return clean(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 function dateToIso(value: unknown): string {
   const v = clean(value);
-  const m = v.match(/(\\d{4})-(\\d{2})-(\\d{2})/);
+  const m = v.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (m) return m[1] + "-" + m[2] + "-" + m[3];
-  const br = v.match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})/);
+  const br = v.match(/(\d{2})\/(\d{2})\/(\d{4})/);
   return br ? br[3] + "-" + br[2] + "-" + br[1] : "";
 }
 function addDays(iso: string, days: number): string {
@@ -49,7 +49,7 @@ async function fetchJson(url: string, label: string): Promise<any[]> {
 async function rpc(fn: string, args: unknown[]) {
   const base = process.env.NEXT_PUBLIC_SUPABASE_URL;
   if (!base) throw new Error("Supabase não configurado.");
-  const r = await fetch(process.env.SUPABASE_FUNCTION_URL || base.replace(/\\/$/, "") + "/functions/v1/monitor-rpc", {
+  const r = await fetch(process.env.SUPABASE_FUNCTION_URL || base.replace(/\/$/, "") + "/functions/v1/monitor-rpc", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     cache: "no-store",
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
       if (!id) continue;
       const publicationDate = dateToIso(p.dtPublicacao);
       if (publicationDate && publicationDate < effectiveStart) continue;
-      if (!publicationDate && clean(p.anoLegislativo) && /^\\d{4}$/.test(clean(p.anoLegislativo)) &&
+      if (!publicationDate && clean(p.anoLegislativo) && /^\d{4}$/.test(clean(p.anoLegislativo)) &&
           Number(p.anoLegislativo) < Number(startDate.slice(0, 4)) - 1) continue;
       diagnostics.registrosNoPeriodo++;
 
