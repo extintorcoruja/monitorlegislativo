@@ -81,14 +81,16 @@ export async function POST(request: Request) {
       fetchJson(AUTORES_URL, "ALESP autores.json")
     ]);
 
-    // A versão JSON removeu dtEntradaSistema. Usamos dtPublicacao com janela
-    // conservadora de 30 dias para não perder matéria publicada após a entrada.
-    const effectiveStart = addDays(startDate, -30);
+    // A versão JSON não disponibiliza dtEntradaSistema. dtPublicacao é apenas
+    // uma aproximação e pode anteceder a entrada no sistema; usamos sobreposição
+    // ampliada e mantemos a deduplicação no backend. A limitação fica no diagnóstico.
+    const publicationOverlapDays = 365;
+    const effectiveStart = addDays(startDate, -publicationOverlapDays);
     const natureById = new Map<string, string>();
     for (const item of naturezas) {
       if (!item || typeof item !== "object") continue;
       const id = clean(item.idNatureza);
-      const label = clean([item.sgNatureza, item.nmNatureza].filter(Boolean).join(" - "));
+      const label = clean(item.sgNatureza || item.nmNatureza);
       if (id && label) natureById.set(id, label);
     }
 
@@ -118,7 +120,9 @@ export async function POST(request: Request) {
       propositurasComAutor: authorsByProcess.size,
       registrosNoPeriodo: 0,
       correspondencias: 0,
-      dateField: "dtPublicacao"
+      dateField: "dtPublicacao",
+      dateLimitation: "dtEntradaSistema não existe no JSON; janela de publicação ampliada com sobreposição de 365 dias.",
+      publicationOverlapDays
     };
 
     for (const p of proposituras) {
