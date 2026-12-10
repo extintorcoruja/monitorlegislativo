@@ -1,9 +1,8 @@
-name: Testar catalogo CKAN ALESP
+name: Testar download pelo CKAN ALESP
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,34 +12,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Consultar recursos e verificar acesso ao DataStore
+      - name: Testar rota de download do catalogo
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --location --silent --show-error \
             https://letsencrypt.org/certs/gen-y/int-ye1.pem -o /tmp/ye1.pem
-          subject=$(openssl x509 -in /tmp/ye1.pem -noout -subject)
-          echo "$subject" | grep -q "CN=YE1"
-          curl --fail --location --silent --show-error \
-            --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
-            https://ckan.al.sp.gov.br/api/3/action/status_show -o /tmp/status.json
-          jq -e '.success == true' /tmp/status.json >/dev/null
-          for dataset in proposituras regimes-de-tramitacao-das-proposituras tramitacao; do
-            curl --fail --location --silent --show-error \
-              --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
-              "https://ckan.al.sp.gov.br/api/3/action/package_show?id=$dataset" \
-              -o "/tmp/$dataset.json"
-            echo "DATASET=$dataset"
-            jq -r '.result.resources[] | [.id, .name, .format, (.datastore_active|tostring), (.size|tostring), .url] | @tsv' "/tmp/$dataset.json"
-            id=$(jq -r '.result.resources[] | select((.format|ascii_downcase)=="json" or (.name|endswith(".json"))) | .id' "/tmp/$dataset.json" | head -n1)
-            if [ -n "$id" ] && [ "$id" != "null" ]; then
-              echo "TESTANDO DATASTORE resource=$id"
-              curl --fail --location --silent --show-error \
-                --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
-                "https://ckan.al.sp.gov.br/api/3/action/datastore_search?resource_id=$id&limit=1" \
-                -o "/tmp/store-$dataset.json" || true
-              if [ -s "/tmp/store-$dataset.json" ]; then
-                jq '{success, error, records: (.result.records|length), total: .result.total}' "/tmp/store-$dataset.json"
-              fi
-            fi
+          urls=(
+            "https://ckan.al.sp.gov.br/dataset/proposituras/resource/f01c8a7d-98f5-4091-80eb-20f00a63a4d6/download/proposituras.json"
+            "https://ckan.al.sp.gov.br/dataset/regimes-de-tramitacao-das-proposituras/resource/ffba3b8e-69b6-41e2-bbc1-de6ef1e3fb54/download/regimes-tramitacao-proposituras.json"
+            "https://ckan.al.sp.gov.br/dataset/tramitacao/resource/b0d1d45c-5e45-491a-911a-b277640ac385/download/tramitacao-atual.json"
+          )
+          for url in "${urls[@]}"; do
+            echo "DOWNLOAD=$url"
+            curl --location --silent --show-error --range 0-1023 \
+              --cacert /tmp/ye1.pem --connect-timeout 10 --max-time 25 \
+              -o /tmp/sample -w "HTTP=%{http_code} EFFECTIVE=%{url_effective} SIZE=%{size_download}\n" "$url" || true
+            if [ -s /tmp/sample ]; then head -c 80 /tmp/sample; echo; fi
           done
