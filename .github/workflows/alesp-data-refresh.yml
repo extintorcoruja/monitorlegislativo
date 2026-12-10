@@ -1,6 +1,10 @@
 name: Atualizar dados abertos da ALESP
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/alesp-data-refresh.yml"
   schedule:
     - cron: "17 */6 * * *"
   workflow_dispatch:
