@@ -1,9 +1,11 @@
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const PROPOSITURAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/proposituras.json";
-const NATUREZAS_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/naturezas-documento.json";
-const AUTORES_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/autores.json";
+const DATASET_PATHS = {
+  proposituras: "/api/alesp-data/proposituras",
+  naturezas: "/api/alesp-data/naturezas-documento",
+  autores: "/api/alesp-data/autores",
+} as const;
 
 function clean(value: unknown): string {
   return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
@@ -23,7 +25,8 @@ function addDays(iso: string, days: number): string {
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
-async function fetchJson(url: string, label: string): Promise<any[]> {
+async function fetchJson(request: Request, dataset: keyof typeof DATASET_PATHS, label: string): Promise<any[]> {
+  const url = new URL(DATASET_PATHS[dataset], request.url).toString();
   let lastError = "";
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -76,9 +79,9 @@ export async function POST(request: Request) {
     const startDate = String(await rpc("getInicioPesquisaAutomatica", [token, "ALESP"]));
 
     const [proposituras, naturezas, autores] = await Promise.all([
-      fetchJson(PROPOSITURAS_URL, "ALESP proposituras.json"),
-      fetchJson(NATUREZAS_URL, "ALESP naturezas-documento.json"),
-      fetchJson(AUTORES_URL, "ALESP autores.json")
+      fetchJson(request, "proposituras", "ALESP proposituras.json"),
+      fetchJson(request, "naturezas", "ALESP naturezas-documento.json"),
+      fetchJson(request, "autores", "ALESP autores.json")
     ]);
 
     // Valida o contrato mínimo dos três conjuntos para evitar uma busca
@@ -131,9 +134,9 @@ export async function POST(request: Request) {
     const rows = new Map<string, any>();
     const diagnostics = {
       source: "ALESP Dados Abertos JSON",
-      propositurasUrl: PROPOSITURAS_URL,
-      naturezasUrl: NATUREZAS_URL,
-      autoresUrl: AUTORES_URL,
+      propositurasUrl: new URL(DATASET_PATHS.proposituras, request.url).toString(),
+      naturezasUrl: new URL(DATASET_PATHS.naturezas, request.url).toString(),
+      autoresUrl: new URL(DATASET_PATHS.autores, request.url).toString(),
       startDate,
       effectiveStart,
       endDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
