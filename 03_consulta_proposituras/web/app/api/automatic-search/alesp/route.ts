@@ -86,12 +86,13 @@ export async function POST(request: Request) {
     // ampliada e mantemos a deduplicação no backend. A limitação fica no diagnóstico.
     const publicationOverlapDays = 365;
     const effectiveStart = addDays(startDate, -publicationOverlapDays);
-    const natureById = new Map<string, string>();
+    const natureById = new Map<string, { sigla: string; nome: string }>();
     for (const item of naturezas) {
       if (!item || typeof item !== "object") continue;
       const id = clean(item.idNatureza);
-      const label = clean(item.sgNatureza || item.nmNatureza);
-      if (id && label) natureById.set(id, label);
+      const sigla = clean(item.sgNatureza);
+      const nome = clean(item.nmNatureza);
+      if (id && (sigla || nome)) natureById.set(id, { sigla, nome });
     }
 
     const authorsByProcess = new Map<string, string[]>();
@@ -136,9 +137,11 @@ export async function POST(request: Request) {
       diagnostics.registrosNoPeriodo++;
 
       const natureId = clean(p.idNatureza);
-      const type = natureById.get(natureId) || (natureId ? "Natureza " + natureId : "");
+      const nature = natureById.get(natureId);
+      const type = nature?.sigla || nature?.nome || (natureId ? "Natureza " + natureId : "");
+      const natureText = nature ? [nature.sigla, nature.nome].filter(Boolean).join(" ") : type;
       const authorText = (authorsByProcess.get(id) || []).join("; ");
-      const searchable = norm([p.ementa, p.nroLegislativo, p.anoLegislativo, type, authorText].join(" "));
+      const searchable = norm([p.ementa, p.nroLegislativo, p.anoLegislativo, natureText, authorText].join(" "));
       const matched: string[] = [];
       let score = 0;
       for (const keyword of keywords) {
