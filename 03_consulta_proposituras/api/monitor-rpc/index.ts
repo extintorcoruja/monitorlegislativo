@@ -911,38 +911,46 @@ async function verifySenado(verificationId) {
 }
 
 async function fetchAlespJson(url, label, allowEmpty) {
-  let lastError = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const controller = new AbortController();
-    const timer = setTimeout(function() { controller.abort(); }, 30000);
-    try {
-      const response = await fetch(url, {
-        headers: { accept: "application/json", "user-agent": "MonitorLegislativo/1.0" },
-        signal: controller.signal
-      });
-      if (!response.ok) {
-        lastError = "HTTP " + response.status;
-        if (![408, 429, 500, 502, 503, 504].includes(response.status)) break;
-      } else {
-        const payload = await response.json();
-        if (!Array.isArray(payload)) {
-          throw new Error(label + ": JSON em formato inesperado; era esperada uma lista.");
-        }
-        if (!payload.length && !allowEmpty) {
-          throw new Error(label + ": JSON vazio; verificação não validada.");
-        }
-        return payload;
+  const controller = new AbortController();
+  const timer = setTimeout(function() { controller.abort(); }, 55000);
+  try {
+    const response = await fetch(url, {
+      headers: { accept: "application/json", "user-agent": "MonitorLegislativo/1.0" },
+      signal: controller.signal
+    });
+    const body = await response.text();
+    if (!response.ok) {
+      let reason = "";
+      try {
+        const parsedError = JSON.parse(body);
+        reason = parsedError.detail || parsedError.error || "";
+      } catch {
+        reason = body;
       }
-    } catch (error) {
-      lastError = error && error.name === "AbortError"
-        ? "tempo limite de 30 segundos excedido"
-        : (error instanceof Error ? error.message : String(error));
-    } finally {
-      clearTimeout(timer);
+      reason = String(reason).replace(/\\s+/g, " ").slice(0, 400);
+      throw new Error("HTTP " + response.status + (reason ? ": " + reason : ""));
     }
-    if (attempt === 0) await new Promise(function(resolve) { setTimeout(resolve, 500); });
+    let payload;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      throw new Error("a rota intermediária não retornou JSON válido");
+    }
+    if (!Array.isArray(payload)) {
+      throw new Error("JSON em formato inesperado; era esperada uma lista.");
+    }
+    if (!payload.length && !allowEmpty) {
+      throw new Error("JSON vazio; verificação não validada.");
+    }
+    return payload;
+  } catch (error) {
+    const detail = error && error.name === "AbortError"
+      ? "tempo limite de 55 segundos excedido"
+      : (error instanceof Error ? error.message : String(error));
+    throw new Error(label + ": falha ao consultar a fonte JSON intermediada (" + detail + ").");
+  } finally {
+    clearTimeout(timer);
   }
-  throw new Error(label + ": falha ao consultar a fonte JSON (" + lastError + ").");
 }
 
 async function verifyAlesp(verificationId) {
@@ -969,12 +977,12 @@ async function verifyAlesp(verificationId) {
   try {
     const [movements, regimes] = await Promise.all([
       fetchAlespJson(
-        "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/tramitacao-atual.json",
+        "https://monitorlegislativo-extintorcoruja.vercel.app/api/alesp-data/tramitacao-atual",
         "ALESP tramitação atual",
         false
       ),
       fetchAlespJson(
-        "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/json/regimes-tramitacao-proposituras.json",
+        "https://monitorlegislativo-extintorcoruja.vercel.app/api/alesp-data/regimes-tramitacao-proposituras",
         "ALESP regimes de tramitação",
         true
       )
