@@ -1,9 +1,9 @@
-
+import { unzipSync } from "fflate";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const XML_URL = "https://www3.al.sp.gov.br/repositorio/dados-abertos/output/xml/proposituras.xml";
+const ZIP_URL = "https://www.al.sp.gov.br/repositorioDados/processo_legislativo/proposituras.zip";
 
 function clean(value: unknown): string { return String(value == null ? "" : value).replace(/\s+/g, " ").trim(); }
 function norm(value: unknown): string { return clean(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
@@ -66,31 +66,16 @@ export async function POST(request:Request){
     const keywords=await rpc("getPalavras",[token]);
     if(!Array.isArray(keywords)||!keywords.length) throw new Error("Nenhum termo de apoio ativo.");
     const startDate=String(await rpc("getInicioPesquisaAutomatica",[token,"ALESP"]));
-    let response: Response | null = null;
-    let lastStatus = "";
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const candidate = await fetch(XML_URL, {
-          headers: { accept: "application/xml, text/xml, */*", "user-agent": "MonitorLegislativo/1.0" },
-          cache: "no-store"
-        });
-        if (candidate.ok) { response = candidate; break; }
-        lastStatus = "HTTP " + candidate.status;
-        if (![408, 429, 500, 502, 503, 504].includes(candidate.status)) break;
-      } catch (error) {
-        lastStatus = error instanceof Error ? error.message : String(error);
-      }
-      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
-    }
-    if (!response) throw new Error("ALESP: falha ao consultar o XML oficial de Dados Abertos após 3 tentativas (" + lastStatus + ").");
-    const xml = await response.text();
-    if (!/<proposituras?\\b/i.test(xml) || !/<propositura(?:\\s[^>]*)?>/i.test(xml)) {
-      throw new Error("ALESP: a fonte respondeu, mas o conteúdo não corresponde ao XML de proposituras.");
-    }
-    const fileName = "proposituras.xml";
+    const response=await fetch(ZIP_URL,{headers:{accept:"application/zip, application/octet-stream","user-agent":"MonitorLegislativo/1.0"},cache:"no-store"});
+    if(!response.ok) throw new Error("ALESP: HTTP "+response.status+" ao baixar proposituras.zip");
+    const files=unzipSync(new Uint8Array(await response.arrayBuffer()));
+    const fileNames=Object.keys(files);
+    let fileName=fileNames.find(name=>(/(^|[\\/])proposituras?\.xml$/i).test(name.trim()));
+    if(!fileName) fileName=fileNames.find(name=>/\.xml$/i.test(name)&&/propositur/i.test(name));
+    if(!fileName) throw new Error("ALESP: XML de proposituras não identificado no ZIP. Arquivos encontrados: "+fileNames.slice(0,20).join(", "));
+    const xml=new TextDecoder("utf-8").decode(files[fileName]);
     const rows=new Map<string,any>();
     const diagnostics={
-      source: "ALESP Dados Abertos XML",
       startDate,
       endDate:new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo"}).format(new Date()),
       zipFile:fileName,
