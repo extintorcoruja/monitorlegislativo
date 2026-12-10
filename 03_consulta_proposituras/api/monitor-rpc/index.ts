@@ -1028,8 +1028,9 @@ async function verifyAlesp(verificationId) {
         const openEnded = !endText || /^0001-01-01/.test(endText) || end === 0;
         return start <= nowMs && (openEnded || end >= nowMs);
       });
-      if (active || sorted.length) {
-        activeRegimeById.set(id, active || sorted[0]);
+      // Não reutiliza um regime encerrado como se ainda estivesse vigente.
+      if (active) {
+        activeRegimeById.set(id, active);
       }
     }
 
