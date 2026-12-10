@@ -81,13 +81,35 @@ export async function POST(request: Request) {
       fetchJson(AUTORES_URL, "ALESP autores.json")
     ]);
 
+    // Valida o contrato mínimo dos três conjuntos para evitar uma busca
+    // aparentemente bem-sucedida com arquivos incompatíveis ou sem dados úteis.
+    const validProposituras = proposituras.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idDocumento)
+    );
+    const validNaturezas = naturezas.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idNatureza) &&
+      (clean(item.sgNatureza) || clean(item.nmNatureza))
+    );
+    const validAutores = autores.filter((item: any) =>
+      item && typeof item === "object" && clean(item.idProcesso) && clean(item.nomeAutor)
+    );
+    if (!validProposituras.length) {
+      throw new Error("ALESP: proposituras.json não contém registros com idDocumento.");
+    }
+    if (!validNaturezas.length) {
+      throw new Error("ALESP: naturezas-documento.json não contém registros com idNatureza e sigla/nome.");
+    }
+    if (!validAutores.length) {
+      throw new Error("ALESP: autores.json não contém registros com idProcesso e nomeAutor.");
+    }
+
     // A versão JSON não disponibiliza dtEntradaSistema. dtPublicacao é apenas
     // uma aproximação e pode anteceder a entrada no sistema; usamos sobreposição
     // ampliada e mantemos a deduplicação no backend. A limitação fica no diagnóstico.
     const publicationOverlapDays = 365;
     const effectiveStart = addDays(startDate, -publicationOverlapDays);
     const natureById = new Map<string, { sigla: string; nome: string }>();
-    for (const item of naturezas) {
+    for (const item of validNaturezas) {
       if (!item || typeof item !== "object") continue;
       const id = clean(item.idNatureza);
       const sigla = clean(item.sgNatureza);
@@ -96,7 +118,7 @@ export async function POST(request: Request) {
     }
 
     const authorsByProcess = new Map<string, string[]>();
-    for (const author of autores) {
+    for (const author of validAutores) {
       if (!author || typeof author !== "object") continue;
       const processId = clean(author.idProcesso);
       const authorName = clean(author.nomeAutor);
@@ -116,8 +138,11 @@ export async function POST(request: Request) {
       effectiveStart,
       endDate: new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date()),
       propositurasLidas: proposituras.length,
+      propositurasValidas: validProposituras.length,
       naturezasLidas: naturezas.length,
+      naturezasValidas: validNaturezas.length,
       autoresLidos: autores.length,
+      autoresValidos: validAutores.length,
       propositurasComAutor: authorsByProcess.size,
       registrosNoPeriodo: 0,
       correspondencias: 0,
@@ -126,7 +151,7 @@ export async function POST(request: Request) {
       publicationOverlapDays
     };
 
-    for (const p of proposituras) {
+    for (const p of validProposituras) {
       if (!p || typeof p !== "object") continue;
       const id = clean(p.idDocumento);
       if (!id) continue;
