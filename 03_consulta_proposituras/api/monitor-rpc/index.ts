@@ -912,11 +912,13 @@ async function verifySenado(verificationId) {
 
 async function fetchAlespJson(url, label, allowEmpty) {
   let lastError = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(function() { controller.abort(); }, 30000);
     try {
       const response = await fetch(url, {
         headers: { accept: "application/json", "user-agent": "MonitorLegislativo/1.0" },
-        cache: "no-store"
+        signal: controller.signal
       });
       if (!response.ok) {
         lastError = "HTTP " + response.status;
@@ -932,13 +934,15 @@ async function fetchAlespJson(url, label, allowEmpty) {
         return payload;
       }
     } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
+      lastError = error && error.name === "AbortError"
+        ? "tempo limite de 30 segundos excedido"
+        : (error instanceof Error ? error.message : String(error));
+    } finally {
+      clearTimeout(timer);
     }
-    if (attempt < 2) await new Promise(function(resolve) {
-      setTimeout(resolve, 700 * (attempt + 1));
-    });
+    if (attempt === 0) await new Promise(function(resolve) { setTimeout(resolve, 500); });
   }
-  throw new Error(label + ": falha após 3 tentativas (" + lastError + ").");
+  throw new Error(label + ": falha ao consultar a fonte JSON (" + lastError + ").");
 }
 
 async function verifyAlesp(verificationId) {
