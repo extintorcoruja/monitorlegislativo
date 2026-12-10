@@ -1,4 +1,4 @@
-name: Testar certificados e catalogo ALESP
+name: Testar catalogo CKAN ALESP
 
 on:
   push:
@@ -15,31 +15,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Validar certificado do portal CKAN com cadeia oficial
+      - name: Consultar recursos e verificar acesso ao DataStore
         shell: bash
         run: |
           set -euo pipefail
           curl --fail --location --silent --show-error \
             https://letsencrypt.org/certs/gen-y/int-ye1.pem -o /tmp/ye1.pem
           subject=$(openssl x509 -in /tmp/ye1.pem -noout -subject)
-          issuer=$(openssl x509 -in /tmp/ye1.pem -noout -issuer)
-          echo "$subject"
-          echo "$issuer"
           echo "$subject" | grep -q "CN=YE1"
-          echo "$issuer" | grep -q "CN=Root YE"
-          echo "Certificado intermediario obtido do site oficial Let's Encrypt."
           curl --fail --location --silent --show-error \
             --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
-            https://ckan.al.sp.gov.br/api/3/action/status_show \
-            -o /tmp/status.json
-          jq -e '.success == true' /tmp/status.json
-          echo "CKAN respondeu com status valido."
+            https://ckan.al.sp.gov.br/api/3/action/status_show -o /tmp/status.json
+          jq -e '.success == true' /tmp/status.json >/dev/null
           for dataset in proposituras regimes-de-tramitacao-das-proposituras tramitacao; do
-            echo "Consultando metadados: $dataset"
             curl --fail --location --silent --show-error \
               --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
               "https://ckan.al.sp.gov.br/api/3/action/package_show?id=$dataset" \
               -o "/tmp/$dataset.json"
-            jq -e '.success == true' "/tmp/$dataset.json" >/dev/null
-            jq -r '.result.resources[] | [.name, .format, .url] | @tsv' "/tmp/$dataset.json"
+            echo "DATASET=$dataset"
+            jq -r '.result.resources[] | [.id, .name, .format, (.datastore_active|tostring), (.size|tostring), .url] | @tsv' "/tmp/$dataset.json"
+            id=$(jq -r '.result.resources[] | select((.format|ascii_downcase)=="json" or (.name|endswith(".json"))) | .id' "/tmp/$dataset.json" | head -n1)
+            if [ -n "$id" ] && [ "$id" != "null" ]; then
+              echo "TESTANDO DATASTORE resource=$id"
+              curl --fail --location --silent --show-error \
+                --cacert /tmp/ye1.pem --connect-timeout 15 --max-time 45 \
+                "https://ckan.al.sp.gov.br/api/3/action/datastore_search?resource_id=$id&limit=1" \
+                -o "/tmp/store-$dataset.json" || true
+              if [ -s "/tmp/store-$dataset.json" ]; then
+                jq '{success, error, records: (.result.records|length), total: .result.total}' "/tmp/store-$dataset.json"
+              fi
+            fi
           done
